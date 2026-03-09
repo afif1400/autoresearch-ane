@@ -214,11 +214,8 @@ class ANETrainer:
             V_heads = self._cpu_matmul(xnorm, self.weights[f"{prefix}_Wv"]).reshape(HEADS, HEAD_DIM, SEQ)
 
         # Attention (always CPU — ANE ignores causal mask)
-        # fp16 attention: halve memory bandwidth for [H, S, S] score matrices
-        Q16 = Q_heads.astype(np.float16)
-        K16 = K_heads.astype(np.float16)
-        V16 = V_heads.astype(np.float16)
-        scores = np.matmul(Q16.transpose(0, 2, 1), K16).astype(np.float32)
+        # Batched matmul: Q^T @ K for each head -> [H, S, S]
+        scores = np.matmul(Q_heads.transpose(0, 2, 1), K_heads)
         scores *= self._attn_scale
         scores += self.causal_mask
         # In-place softmax
@@ -226,8 +223,7 @@ class ANETrainer:
         np.exp(scores, out=scores)
         scores /= scores.sum(axis=-1, keepdims=True)
         # Batched matmul: V @ attn^T for each head -> [H, D, S]
-        scores16 = scores.transpose(0, 2, 1).astype(np.float16)
-        attn_out = np.matmul(V16, scores16).astype(np.float32).reshape(DIM, SEQ)
+        attn_out = np.matmul(V_heads, scores.transpose(0, 2, 1)).reshape(DIM, SEQ)
 
         # Output projection
         if ANE_WO:
