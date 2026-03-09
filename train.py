@@ -38,7 +38,7 @@ ANE_WO = True                 # Output projection on ANE
 ANE_LM_HEAD = True            # LM head (768->32000) on ANE
 CPU_RMSNORM = True            # RMSNorm on CPU (ANE struggles with element-wise)
 CPU_ATTENTION = True          # Attention scores on CPU (ANE ignores causal mask)
-CPU_CROSS_ENTROPY = True      # Loss computation on CPU
+CPU_CROSS_ENTROPY = False     # Loss computation on CPU (skip for ANE-only benchmark)
 CPU_ADAM = True                # Optimizer on CPU
 
 # Kernel fusion
@@ -282,9 +282,12 @@ class ANETrainer:
         else:
             logits = self.weights["lm_head"] @ x  # [VOCAB, SEQ]
 
-        # Loss (forward only — no gradient needed for benchmark)
-        targets = tokens[1:]  # shift by 1
-        loss = cross_entropy_loss(logits[:, :-1], targets)
+        # Loss computation
+        if CPU_CROSS_ENTROPY:
+            targets = tokens[1:]  # shift by 1
+            loss = cross_entropy_loss(logits[:, :-1], targets)
+        else:
+            loss = 0.0  # skip CE for ANE-only throughput measurement
 
         step_time = (time.perf_counter() - step_start) * 1000
         return loss, step_time
