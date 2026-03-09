@@ -305,6 +305,15 @@ def main():
 
     trainer = ANETrainer()
 
+    # FLOP counts for TFLOPS reporting
+    per_layer_flops = (
+        3 * 2 * DIM * DIM * SEQ
+        + 2 * DIM * DIM * SEQ
+        + 3 * 2 * DIM * HIDDEN * SEQ
+        + 2 * 2 * HEADS * HEAD_DIM * SEQ * SEQ
+    )
+    total_flops = N_LAYERS * per_layer_flops + 2 * VOCAB * DIM * SEQ
+
     # Generate random token sequences for benchmarking
     rng = np.random.default_rng(42)
     step_times = []
@@ -325,8 +334,9 @@ def main():
 
         if step % 5 == 0:
             avg_ms = np.mean(step_times[-10:]) if step_times else step_ms
+            step_tflops = total_flops / (avg_ms * 1e-3) / 1e12 if avg_ms > 0 else 0
             print(f"\rstep {step:04d} | loss: {loss:.4f} | {step_ms:.1f}ms "
-                  f"(avg: {avg_ms:.1f}ms) | remaining: {remaining:.0f}s   ", end="")
+                  f"(avg: {avg_ms:.1f}ms) | {step_tflops:.2f} TFLOPS | remaining: {remaining:.0f}s   ", end="")
 
         step += 1
 
@@ -339,6 +349,15 @@ def main():
     metrics = evaluate_throughput(step_times)
     total_seconds = time.perf_counter() - total_start
 
+    # TFLOPS: total vs ANE-dispatched
+    ane_flops = N_LAYERS * (
+        3 * 2 * DIM * DIM * SEQ        # QKV
+        + 2 * DIM * DIM * SEQ          # Wo
+        + 3 * 2 * DIM * HIDDEN * SEQ   # FFN
+    ) + 2 * VOCAB * DIM * SEQ          # LM head
+    total_tflops = total_flops / (metrics['ms_per_step'] * 1e-3) / 1e12
+    ane_tflops = ane_flops / (metrics['ms_per_step'] * 1e-3) / 1e12
+
     print(f"ms_per_step:      {metrics['ms_per_step']:.3f}")
     print(f"p50_ms:           {metrics['p50_ms']:.3f}")
     print(f"p99_ms:           {metrics['p99_ms']:.3f}")
@@ -346,6 +365,8 @@ def main():
     print(f"steps_per_sec:    {metrics['steps_per_sec']:.2f}")
     print(f"num_steps:        {metrics['num_steps']}")
     print(f"total_seconds:    {total_seconds:.1f}")
+    print(f"total_tflops:     {total_tflops:.3f}")
+    print(f"ane_tflops:       {ane_tflops:.3f}")
     print(f"compile_count:    {get_compile_count()}")
     print(f"ane_qkv:          {ANE_QKV}")
     print(f"ane_ffn:          {ANE_FFN}")
