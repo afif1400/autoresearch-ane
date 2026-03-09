@@ -61,7 +61,7 @@ Things that don't:
 
 ## Performance wall
 
-At 14.6ms we're ~1ms above the theoretical minimum (13.6ms). The breakdown:
+At 14.6ms we're close to the sum of each component's measured ceiling (~13.6ms assuming zero overhead). The breakdown:
 
 ```
 Numba softmax:      ~4.4ms (30%)  — numba JIT ceiling
@@ -74,7 +74,9 @@ Python/ctypes:      ~1.0ms  (7%)  — interpreter + FFI overhead
 
 We tried C softmax with Accelerate's vForce — numba was faster (per-row ctypes overhead dominates at 256 elements). We tried batched `cblas_sgemm` — numpy already dispatches to Accelerate optimally. Online softmax was slower (double exp). The bridge is synchronous, so no CPU/ANE overlap.
 
-Breaking through would require native code for the forward loop, async ANE dispatch, or Metal compute shaders — all high effort for ~1ms gain.
+These are empirical ceilings from profiling each piece in isolation — not true hardware limits. The real floor could be lower, but we'd need deeper instrumentation into ANE dispatch internals to know.
+
+Breaking through would require native code for the forward loop, async ANE dispatch, or Metal compute shaders — all high effort for uncertain gains.
 
 ## Requirements
 
