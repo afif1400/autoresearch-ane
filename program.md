@@ -14,6 +14,7 @@ To set up a new experiment, work with the user to:
    - `train.py` — the main file you modify. ANE config knobs, training loop, data layout.
    - `ane/mil.py` — MIL kernel generators. You can add new fused kernels or modify existing ones.
    - `ane/bridge.py` — Python ctypes wrapper. You can modify this (carefully).
+   - `test_ane.py` — ANE kernel test suite. Run with `uv run test_ane.py` to verify kernels work after changes.
 4. **Initialize results.tsv**: Create `results.tsv` with header row. Run `uv run train.py` once to establish YOUR baseline on this hardware.
 5. **Confirm and go**: Confirm setup looks good.
 
@@ -88,6 +89,7 @@ compile_count:    37
 ane_qkv:          True
 ane_ffn:          True
 ane_wo:           True
+ane_lm_head:      True
 fuse_ffn:         True
 fuse_qkv:         True
 ```

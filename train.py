@@ -12,7 +12,7 @@ import time
 import numpy as np
 
 from prepare import TIME_BUDGET, WARMUP_STEPS, ensure_bridge, verify_ane, evaluate_throughput
-from ane.bridge import init as ane_init, compile_kernel, build_weight_blob, get_compile_count
+from ane.bridge import compile_kernel, build_weight_blob, get_compile_count
 from ane.mil import matmul_kernel, qkv_fused_kernel, fused_ffn_kernel
 
 # ============================================================================
@@ -54,12 +54,6 @@ def rmsnorm(x, w, eps=1e-5):
     """RMSNorm on CPU. x: [DIM, SEQ], w: [DIM]."""
     rms = np.sqrt(np.mean(x * x, axis=0, keepdims=True) + eps)
     return (x / rms) * w[:, np.newaxis]
-
-
-def softmax(x, axis=-1):
-    """Numerically stable softmax."""
-    e = np.exp(x - np.max(x, axis=axis, keepdims=True))
-    return e / np.sum(e, axis=axis, keepdims=True)
 
 
 def cross_entropy_loss(logits, targets):
@@ -302,8 +296,7 @@ class ANETrainer:
 
 def main():
     ensure_bridge()
-    verify_ane()
-    ane_init()
+    verify_ane()  # also initializes ANE
 
     print(f"\nConfig: {N_LAYERS}L, {DIM}D, {HEADS}H, seq={SEQ}")
     print(f"ANE ops: QKV={ANE_QKV}, FFN={ANE_FFN}, Wo={ANE_WO}, LM_HEAD={ANE_LM_HEAD}")
@@ -357,6 +350,7 @@ def main():
     print(f"ane_qkv:          {ANE_QKV}")
     print(f"ane_ffn:          {ANE_FFN}")
     print(f"ane_wo:           {ANE_WO}")
+    print(f"ane_lm_head:      {ANE_LM_HEAD}")
     print(f"fuse_ffn:         {FUSE_FFN}")
     print(f"fuse_qkv:         {FUSE_QKV}")
 
