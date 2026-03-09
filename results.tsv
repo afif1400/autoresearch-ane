@@ -4,3 +4,4 @@ commit	ms_per_step	kernels	status	description
 c0f70ce	38.268	37	keep	skip cross-entropy loss (CPU-only overhead)
 772347a	1575.410	37	discard	fp16 attention matmuls (no BLAS dispatch for fp16)
 c367c88	36.323	36	keep	skip LM head + logits when CE disabled
+eafe709	21.488	36	keep	numba JIT fused softmax (scale+mask+softmax in parallel)
