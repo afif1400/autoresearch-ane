@@ -1,0 +1,6 @@
+__pycache__/
+.venv/
+*.dylib
+results.tsv
+run.log
+.planning/
