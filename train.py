@@ -35,7 +35,7 @@ ACCUM_STEPS = 10              # steps between recompilation
 ANE_QKV = True                # QKV projection on ANE
 ANE_FFN = True                # FFN (W1,W2,W3) on ANE
 ANE_WO = True                 # Output projection on ANE
-ANE_LM_HEAD = True            # LM head (768->32000) on ANE
+ANE_LM_HEAD = False           # LM head (768->32000) — skip for throughput-only benchmark
 CPU_RMSNORM = True            # RMSNorm on CPU (ANE struggles with element-wise)
 CPU_ATTENTION = True          # Attention scores on CPU (ANE ignores causal mask)
 CPU_CROSS_ENTROPY = False     # Loss computation on CPU (skip for ANE-only benchmark)
@@ -279,6 +279,8 @@ class ANETrainer:
         if ANE_LM_HEAD:
             x32 = x.reshape(1, DIM, 1, SEQ).astype(np.float32)
             logits = self._ane_conv("lm_head", x32).reshape(VOCAB, SEQ)
+        elif not CPU_CROSS_ENTROPY:
+            logits = None  # skip logits entirely when CE is disabled
         else:
             logits = self.weights["lm_head"] @ x  # [VOCAB, SEQ]
 
