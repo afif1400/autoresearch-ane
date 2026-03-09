@@ -138,15 +138,15 @@ def conv_chain_kernel(channels: int, spatial: int, depth: int) -> str:
     return ''.join(lines)
 
 
-def fused_ffn_kernel(dim: int, hidden: int, seq: int) -> str:
-    """Generate MIL for fused FFN forward: SiLU(W1@x) * (W3@x), then W2@result.
+def fused_ffn_kernel(dim: int, hidden: int, seq: int, forward_only: bool = False) -> str:
+    """Generate MIL for fused FFN: SiLU(W1@x) * (W3@x), then W2@result.
 
     Input:  fp32 [1, DIM, 1, SEQ]
     Weights: W1[HIDDEN,DIM], W3[HIDDEN,DIM], W2[DIM,HIDDEN] as BLOBFILE
-    Output: fp32 [1, OUT_CH, 1, SEQ] where OUT_CH = DIM + 3*HIDDEN (ffn_out + h1 + h3 + silu)
+    Output: forward_only=True:  fp32 [1, DIM, 1, SEQ] (just ffn_out)
+            forward_only=False: fp32 [1, DIM+3*HIDDEN, 1, SEQ] (ffn_out + intermediates)
     """
-    out_ch = dim + hidden + hidden + hidden
-    return (
+    core = (
         f'{MIL_HEADER}'
         f'    func main<ios18>(tensor<fp32, [1, {dim}, 1, {seq}]> x) {{\n'
         f'{_CONV_PARAMS}'
@@ -176,14 +176,29 @@ def fused_ffn_kernel(dim: int, hidden: int, seq: int) -> str:
         f'val = tensor<fp16, [{dim}, {hidden}, 1, 1]>'
         f'(BLOBFILE(path = string("@model_path/weights/w2.bin"), offset = uint64(64)))];\n'
         f'{_conv_call(f"tensor<fp16, [1, {dim}, 1, {seq}]>", "ffn16", "W2", "gate")}'
-        # Concat outputs for backward pass: [ffn_out, h1, h3, silu]
-        f'        int32 ax = const()[name = string("ax"), val = int32(1)];\n'
-        f'        bool il = const()[name = string("il"), val = bool(false)];\n'
-        f'        tensor<fp16, [1, {out_ch}, 1, {seq}]> out16 = concat(axis = ax, '
-        f'interleave = il, values = (ffn16, h1, h3, silu))[name = string("out16")];\n'
-        f'{_CAST_TO_FP32}'
-        f'        tensor<fp32, [1, {out_ch}, 1, {seq}]> y = cast(dtype = to_fp32, x = out16)'
-        f'[name = string("cast_out")];\n'
-        f'    }} -> (y);\n'
-        f'}}\n'
     )
+
+    if forward_only:
+        return (
+            f'{core}'
+            f'{_CAST_TO_FP32}'
+            f'        tensor<fp32, [1, {dim}, 1, {seq}]> y = cast(dtype = to_fp32, x = ffn16)'
+            f'[name = string("cast_out")];\n'
+            f'    }} -> (y);\n'
+            f'}}\n'
+        )
+    else:
+        out_ch = dim + hidden + hidden + hidden
+        return (
+            f'{core}'
+            # Concat outputs for backward pass: [ffn_out, h1, h3, silu]
+            f'        int32 ax = const()[name = string("ax"), val = int32(1)];\n'
+            f'        bool il = const()[name = string("il"), val = bool(false)];\n'
+            f'        tensor<fp16, [1, {out_ch}, 1, {seq}]> out16 = concat(axis = ax, '
+            f'interleave = il, values = (ffn16, h1, h3, silu))[name = string("out16")];\n'
+            f'{_CAST_TO_FP32}'
+            f'        tensor<fp32, [1, {out_ch}, 1, {seq}]> y = cast(dtype = to_fp32, x = out16)'
+            f'[name = string("cast_out")];\n'
+            f'    }} -> (y);\n'
+            f'}}\n'
+        )

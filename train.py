@@ -170,8 +170,9 @@ class ANETrainer:
                              build_weight_blob(self.weights[f"{prefix}_Wo"])})
 
             if ANE_FFN and FUSE_FFN:
-                mil = fused_ffn_kernel(DIM, HIDDEN, SEQ)
-                out_ch = DIM + HIDDEN * 3
+                fwd_only = not CPU_CROSS_ENTROPY
+                mil = fused_ffn_kernel(DIM, HIDDEN, SEQ, forward_only=fwd_only)
+                out_ch = DIM if fwd_only else DIM + HIDDEN * 3
                 self.kernels[f"{prefix}_ffn"] = compile_kernel(
                     mil,
                     input_shapes=[(1, DIM, 1, SEQ)],
@@ -263,8 +264,12 @@ class ANETrainer:
         if ANE_FFN and FUSE_FFN:
             xn32 = x2norm.reshape(1, DIM, 1, SEQ).astype(np.float32)
             ffn_raw = self._ane_conv(f"{prefix}_ffn", xn32)
-            # Split: [ffn_out(DIM), h1(HIDDEN), h3(HIDDEN), silu(HIDDEN)]
-            ffn_out = ffn_raw[:, :DIM, :, :].reshape(DIM, SEQ)
+            if CPU_CROSS_ENTROPY:
+                # Full output: [ffn_out(DIM), h1(HIDDEN), h3(HIDDEN), silu(HIDDEN)]
+                ffn_out = ffn_raw[:, :DIM, :, :].reshape(DIM, SEQ)
+            else:
+                # Forward-only: output is just [DIM]
+                ffn_out = ffn_raw.reshape(DIM, SEQ)
         elif ANE_FFN:
             xn32 = x2norm.reshape(1, DIM, 1, SEQ).astype(np.float32)
             h1 = self._ane_conv(f"{prefix}_w1", xn32).reshape(HIDDEN, SEQ)
