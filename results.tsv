@@ -1,0 +1,3 @@
+commit	ms_per_step	kernels	status	description
+23a90c9	52.903	37	keep	baseline
+4b9aace	53.330	37	discard	preallocate ANE output buffers
