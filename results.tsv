@@ -6,3 +6,4 @@ c0f70ce	38.268	37	keep	skip cross-entropy loss (CPU-only overhead)
 c367c88	36.323	36	keep	skip LM head + logits when CE disabled
 c5ad559	21.488	36	keep	numba JIT fused softmax (scale+mask+softmax in parallel)
 b81735e	17.571	36	keep	forward-only FFN kernel (remove dead backward-pass intermediates)
+0890cdb	15.494	36	keep	fuse RMSNorm into ANE QKV+FFN kernels (mul+reduce_mean+pow)

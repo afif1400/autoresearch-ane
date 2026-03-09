@@ -37,7 +37,7 @@ ANE_QKV = True                # QKV projection on ANE
 ANE_FFN = True                # FFN (W1,W2,W3) on ANE
 ANE_WO = True                 # Output projection on ANE
 ANE_LM_HEAD = False           # LM head (768->32000) — skip for throughput-only benchmark
-CPU_RMSNORM = True            # RMSNorm on CPU (ANE struggles with element-wise)
+CPU_RMSNORM = False           # RMSNorm fused into ANE kernels (mul+reduce_mean+pow)
 CPU_ATTENTION = True          # Attention scores on CPU (ANE ignores causal mask)
 CPU_CROSS_ENTROPY = False     # Loss computation on CPU (skip for ANE-only benchmark)
 CPU_ADAM = True                # Optimizer on CPU
@@ -138,17 +138,20 @@ class ANETrainer:
             prefix = f"L{layer}"
 
             if ANE_QKV and FUSE_QKV:
-                mil = qkv_fused_kernel(DIM, SEQ)
+                fuse_rms = not CPU_RMSNORM
+                mil = qkv_fused_kernel(DIM, SEQ, fuse_rmsnorm=fuse_rms)
                 out_ch = DIM * 3
+                w = {
+                    "@model_path/weights/wq.bin": build_weight_blob(self.weights[f"{prefix}_Wq"]),
+                    "@model_path/weights/wk.bin": build_weight_blob(self.weights[f"{prefix}_Wk"]),
+                    "@model_path/weights/wv.bin": build_weight_blob(self.weights[f"{prefix}_Wv"]),
+                }
+                if fuse_rms:
+                    w["@model_path/weights/rms_w.bin"] = build_weight_blob(
+                        self.weights[f"{prefix}_rms1"].reshape(1, DIM))
                 self.kernels[f"{prefix}_qkv"] = compile_kernel(
-                    mil,
-                    input_shapes=[(1, DIM, 1, SEQ)],
-                    output_shapes=[(1, out_ch, 1, SEQ)],
-                    weights={
-                        "@model_path/weights/wq.bin": build_weight_blob(self.weights[f"{prefix}_Wq"]),
-                        "@model_path/weights/wk.bin": build_weight_blob(self.weights[f"{prefix}_Wk"]),
-                        "@model_path/weights/wv.bin": build_weight_blob(self.weights[f"{prefix}_Wv"]),
-                    })
+                    mil, input_shapes=[(1, DIM, 1, SEQ)],
+                    output_shapes=[(1, out_ch, 1, SEQ)], weights=w)
             elif ANE_QKV:
                 for name in ["Wq", "Wk", "Wv"]:
                     w = self.weights[f"{prefix}_{name}"]
@@ -171,17 +174,21 @@ class ANETrainer:
 
             if ANE_FFN and FUSE_FFN:
                 fwd_only = not CPU_CROSS_ENTROPY
-                mil = fused_ffn_kernel(DIM, HIDDEN, SEQ, forward_only=fwd_only)
+                fuse_rms = not CPU_RMSNORM
+                mil = fused_ffn_kernel(DIM, HIDDEN, SEQ, forward_only=fwd_only,
+                                       fuse_rmsnorm=fuse_rms)
                 out_ch = DIM if fwd_only else DIM + HIDDEN * 3
+                w = {
+                    "@model_path/weights/w1.bin": build_weight_blob(self.weights[f"{prefix}_W1"]),
+                    "@model_path/weights/w2.bin": build_weight_blob(self.weights[f"{prefix}_W2"]),
+                    "@model_path/weights/w3.bin": build_weight_blob(self.weights[f"{prefix}_W3"]),
+                }
+                if fuse_rms:
+                    w["@model_path/weights/rms_w.bin"] = build_weight_blob(
+                        self.weights[f"{prefix}_rms2"].reshape(1, DIM))
                 self.kernels[f"{prefix}_ffn"] = compile_kernel(
-                    mil,
-                    input_shapes=[(1, DIM, 1, SEQ)],
-                    output_shapes=[(1, out_ch, 1, SEQ)],
-                    weights={
-                        "@model_path/weights/w1.bin": build_weight_blob(self.weights[f"{prefix}_W1"]),
-                        "@model_path/weights/w2.bin": build_weight_blob(self.weights[f"{prefix}_W2"]),
-                        "@model_path/weights/w3.bin": build_weight_blob(self.weights[f"{prefix}_W3"]),
-                    })
+                    mil, input_shapes=[(1, DIM, 1, SEQ)],
+                    output_shapes=[(1, out_ch, 1, SEQ)], weights=w)
             elif ANE_FFN:
                 for wn, ic, oc in [("W1", DIM, HIDDEN), ("W2", HIDDEN, DIM), ("W3", DIM, HIDDEN)]:
                     mil = matmul_kernel(ic, oc, SEQ)
@@ -219,8 +226,11 @@ class ANETrainer:
         """Forward pass for one transformer layer. x: [DIM, SEQ] float32."""
         prefix = f"L{layer_idx}"
 
-        # RMSNorm 1
-        xnorm = rmsnorm(x, self.weights[f"{prefix}_rms1"])
+        # RMSNorm 1 (fused into ANE kernel when CPU_RMSNORM=False)
+        if CPU_RMSNORM:
+            xnorm = rmsnorm(x, self.weights[f"{prefix}_rms1"])
+        else:
+            xnorm = x  # ANE kernel handles rmsnorm internally
 
         # QKV projection → heads format [HEADS, HEAD_DIM, SEQ]
         if ANE_QKV and FUSE_QKV:
@@ -257,8 +267,11 @@ class ANETrainer:
         # Residual
         x = x + o_out
 
-        # RMSNorm 2
-        x2norm = rmsnorm(x, self.weights[f"{prefix}_rms2"])
+        # RMSNorm 2 (fused into ANE kernel when CPU_RMSNORM=False)
+        if CPU_RMSNORM:
+            x2norm = rmsnorm(x, self.weights[f"{prefix}_rms2"])
+        else:
+            x2norm = x
 
         # FFN
         if ANE_FFN and FUSE_FFN:
