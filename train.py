@@ -35,7 +35,7 @@ ACCUM_STEPS = 10              # steps between recompilation
 # CPU/ANE work split
 ANE_QKV = True                # QKV projection on ANE
 ANE_FFN = True                # FFN (W1,W2,W3) on ANE
-ANE_WO = True                 # Output projection on ANE
+ANE_WO = False                # Output projection on CPU (BLAS sgemm, fewer ANE dispatches)
 ANE_LM_HEAD = False           # LM head (768->32000) — skip for throughput-only benchmark
 CPU_RMSNORM = False           # RMSNorm fused into ANE kernels (mul+reduce_mean+pow)
 CPU_ATTENTION = True          # Attention scores on CPU (ANE ignores causal mask)
@@ -68,10 +68,10 @@ def cross_entropy_loss(logits, targets):
 
 
 @numba.njit(parallel=True, fastmath=True, cache=True)
-def _numba_scale_mask_softmax(scores, scale, mask):
-    """Fused scale + causal mask + softmax. 4.5x faster than numpy."""
+def _numba_scale_mask_softmax(scores, scale, mask, out):
+    """Fused scale + causal mask + softmax. 4.5x faster than numpy.
+    Writes result into pre-allocated `out` buffer to avoid allocation."""
     H, S1, S2 = scores.shape
-    out = np.empty_like(scores)
     for h in numba.prange(H):
         for i in range(S1):
             mx = np.float32(-1e30)
@@ -104,6 +104,7 @@ class ANETrainer:
         self._attn_scale = np.float32(1.0 / np.sqrt(HEAD_DIM))
         self._init_weights()
         self._compile_kernels()
+        self._init_buffers()
 
     def _init_weights(self):
         """Initialize random weights for all layers."""
@@ -211,8 +212,29 @@ class ANETrainer:
         compile_time = (time.perf_counter() - compile_start) * 1000
         print(f"Compiled {get_compile_count()} kernels in {compile_time:.1f}ms")
 
-    def _ane_conv(self, kernel_name, x_fp32):
-        """Run static conv on ANE. x_fp32: [1, IC, 1, SEQ] float32."""
+    def _init_buffers(self):
+        """Pre-allocate reusable buffers for the forward loop."""
+        # ANE output buffers (reused across layers)
+        self._qkv_buf = np.empty((1, DIM * 3, 1, SEQ), dtype=np.float32)
+        self._ffn_buf = np.empty((1, DIM, 1, SEQ), dtype=np.float32)
+        # Attention intermediate buffers
+        self._scores_buf = np.empty((HEADS, SEQ, SEQ), dtype=np.float32)
+        self._probs_buf = np.empty((HEADS, SEQ, SEQ), dtype=np.float32)
+        self._attn_buf = np.empty((HEADS, HEAD_DIM, SEQ), dtype=np.float32)
+        # Layer quick-access lists (avoid dict lookups + f-string per layer)
+        self._qkv_kernels = [self.kernels[f"L{i}_qkv"] for i in range(N_LAYERS)]
+        self._ffn_kernels = [self.kernels[f"L{i}_ffn"] for i in range(N_LAYERS)]
+        self._wo_weights = [self.weights[f"L{i}_Wo"] for i in range(N_LAYERS)]
+
+    def _ane_conv(self, kernel, out_buf):
+        """Run static conv on ANE. Writes into pre-allocated out_buf."""
+        kernel.run()
+        kernel._lib.ane_bridge_read_output(
+            kernel._handle, 0, out_buf.ctypes.data, out_buf.nbytes)
+        return out_buf
+
+    def _ane_conv_old(self, kernel_name, x_fp32):
+        """Run static conv on ANE (original, allocates output). For fallback paths."""
         kernel = self.kernels[kernel_name]
         kernel.write_input(0, x_fp32)
         kernel.run()
@@ -234,35 +256,34 @@ class ANETrainer:
 
         # QKV projection → heads format [HEADS, HEAD_DIM, SEQ]
         if ANE_QKV and FUSE_QKV:
+            kernel = self._qkv_kernels[layer_idx]
             xn32 = xnorm.reshape(1, DIM, 1, SEQ)
-            qkv = self._ane_conv(f"{prefix}_qkv", xn32)
-            # Direct reshape: [1, 3*DIM, 1, SEQ] → [3, HEADS, HEAD_DIM, SEQ]
+            kernel.write_input(0, xn32)
+            qkv = self._ane_conv(kernel, self._qkv_buf)
             qkv_h = qkv.reshape(3, HEADS, HEAD_DIM, SEQ)
             Q_heads, K_heads, V_heads = qkv_h[0], qkv_h[1], qkv_h[2]
         elif ANE_QKV:
             xn32 = xnorm.reshape(1, DIM, 1, SEQ)
-            Q_heads = self._ane_conv(f"{prefix}_wq", xn32).reshape(HEADS, HEAD_DIM, SEQ)
-            K_heads = self._ane_conv(f"{prefix}_wk", xn32).reshape(HEADS, HEAD_DIM, SEQ)
-            V_heads = self._ane_conv(f"{prefix}_wv", xn32).reshape(HEADS, HEAD_DIM, SEQ)
+            Q_heads = self._ane_conv_old(f"{prefix}_wq", xn32).reshape(HEADS, HEAD_DIM, SEQ)
+            K_heads = self._ane_conv_old(f"{prefix}_wk", xn32).reshape(HEADS, HEAD_DIM, SEQ)
+            V_heads = self._ane_conv_old(f"{prefix}_wv", xn32).reshape(HEADS, HEAD_DIM, SEQ)
         else:
             Q_heads = self._cpu_matmul(xnorm, self.weights[f"{prefix}_Wq"]).reshape(HEADS, HEAD_DIM, SEQ)
             K_heads = self._cpu_matmul(xnorm, self.weights[f"{prefix}_Wk"]).reshape(HEADS, HEAD_DIM, SEQ)
             V_heads = self._cpu_matmul(xnorm, self.weights[f"{prefix}_Wv"]).reshape(HEADS, HEAD_DIM, SEQ)
 
         # Attention (always CPU — ANE ignores causal mask)
-        # Batched matmul: Q^T @ K for each head -> [H, S, S]
-        scores = np.matmul(Q_heads.transpose(0, 2, 1), K_heads)
-        # Fused scale + mask + softmax (numba JIT, 4.5x faster than numpy)
-        probs = _numba_scale_mask_softmax(scores, self._attn_scale, self.causal_mask)
-        # Batched matmul: V @ attn^T for each head -> [H, D, S]
-        attn_out = np.matmul(V_heads, probs.transpose(0, 2, 1)).reshape(DIM, SEQ)
+        np.matmul(Q_heads.transpose(0, 2, 1), K_heads, out=self._scores_buf)
+        _numba_scale_mask_softmax(self._scores_buf, self._attn_scale, self.causal_mask, self._probs_buf)
+        np.matmul(V_heads, self._probs_buf.transpose(0, 2, 1), out=self._attn_buf)
+        attn_out = self._attn_buf.reshape(DIM, SEQ)
 
         # Output projection
         if ANE_WO:
             ao32 = attn_out.reshape(1, DIM, 1, SEQ)
-            o_out = self._ane_conv(f"{prefix}_wo", ao32).reshape(DIM, SEQ)
+            o_out = self._ane_conv_old(f"{prefix}_wo", ao32).reshape(DIM, SEQ)
         else:
-            o_out = self._cpu_matmul(attn_out, self.weights[f"{prefix}_Wo"])
+            o_out = self._wo_weights[layer_idx] @ attn_out
 
         # Residual
         x = x + o_out
@@ -275,22 +296,22 @@ class ANETrainer:
 
         # FFN
         if ANE_FFN and FUSE_FFN:
-            xn32 = x2norm.reshape(1, DIM, 1, SEQ).astype(np.float32)
-            ffn_raw = self._ane_conv(f"{prefix}_ffn", xn32)
+            kernel = self._ffn_kernels[layer_idx]
+            xn32 = x2norm.reshape(1, DIM, 1, SEQ)
+            kernel.write_input(0, xn32)
+            ffn_raw = self._ane_conv(kernel, self._ffn_buf)
             if CPU_CROSS_ENTROPY:
-                # Full output: [ffn_out(DIM), h1(HIDDEN), h3(HIDDEN), silu(HIDDEN)]
                 ffn_out = ffn_raw[:, :DIM, :, :].reshape(DIM, SEQ)
             else:
-                # Forward-only: output is just [DIM]
                 ffn_out = ffn_raw.reshape(DIM, SEQ)
         elif ANE_FFN:
-            xn32 = x2norm.reshape(1, DIM, 1, SEQ).astype(np.float32)
-            h1 = self._ane_conv(f"{prefix}_w1", xn32).reshape(HIDDEN, SEQ)
-            h3 = self._ane_conv(f"{prefix}_w3", xn32).reshape(HIDDEN, SEQ)
+            xn32 = x2norm.reshape(1, DIM, 1, SEQ)
+            h1 = self._ane_conv_old(f"{prefix}_w1", xn32).reshape(HIDDEN, SEQ)
+            h3 = self._ane_conv_old(f"{prefix}_w3", xn32).reshape(HIDDEN, SEQ)
             silu = h1 * (1.0 / (1.0 + np.exp(-h1)))
             gate = silu * h3
             gate32 = gate.reshape(1, HIDDEN, 1, SEQ).astype(np.float32)
-            ffn_out = self._ane_conv(f"{prefix}_w2", gate32).reshape(DIM, SEQ)
+            ffn_out = self._ane_conv_old(f"{prefix}_w2", gate32).reshape(DIM, SEQ)
         else:
             h1 = self._cpu_matmul(x2norm, self.weights[f"{prefix}_W1"])
             h3 = self._cpu_matmul(x2norm, self.weights[f"{prefix}_W3"])
@@ -314,7 +335,8 @@ class ANETrainer:
             x = self.forward_layer(x, layer)
 
         # Final norm + logits
-        x = rmsnorm(x, self.weights["final_rms"])
+        if CPU_CROSS_ENTROPY or ANE_LM_HEAD:
+            x = rmsnorm(x, self.weights["final_rms"])
         if ANE_LM_HEAD:
             x32 = x.reshape(1, DIM, 1, SEQ).astype(np.float32)
             logits = self._ane_conv("lm_head", x32).reshape(VOCAB, SEQ)
