@@ -2,7 +2,7 @@
 
 import time
 import numpy as np
-from ane.bridge import init as ane_init, compile_kernel, build_weight_blob, build_multi_weight_blob
+from ane.bridge import init as ane_init, compile_kernel, build_weight_blob
 from ane.mil import matmul_kernel, fused_ffn_kernel, qkv_fused_kernel
 
 
@@ -72,7 +72,7 @@ def test_full_size_conv():
     tflops = gflops / eval_ms
     print(f"  Eval: {eval_ms:.3f}ms/run ({tflops:.2f} TFLOPS)")
     print(f"  Output range: [{y.min():.4f}, {y.max():.4f}]")
-    print(f"  PASS")
+    print("  PASS")
     return True
 
 
@@ -107,7 +107,7 @@ def test_weight_reload():
     print(f"  Reload time: {reload_ms:.2f}ms")
 
     if not ok:
-        print(f"  FAIL: reload_weights returned false")
+        print("  FAIL: reload_weights returned false")
         return False
 
     kernel.write_input(0, x)
@@ -151,7 +151,7 @@ def test_fused_ffn():
     kernel.run()
     y = kernel.read_output(0, dtype=np.float32)
     print(f"  Output shape: {y.shape}, range: [{y.min():.4f}, {y.max():.4f}]")
-    print(f"  PASS")
+    print("  PASS")
     return True
 
 
@@ -177,7 +177,7 @@ def test_qkv_fused():
                 "@model_path/weights/wk.bin": build_weight_blob(wk),
                 "@model_path/weights/wv.bin": build_weight_blob(wv),
             })
-        print(f"  Compiled OK")
+        print("  Compiled OK")
 
         x = np.random.randn(1, dim, 1, seq).astype(np.float32)
         kernel.write_input(0, x)
@@ -243,7 +243,7 @@ def test_full_size_ffn():
     y = kernel.read_output(0, dtype=np.float32)
     print(f"  Eval: {eval_ms:.3f}ms/run")
     print(f"  Output shape: {y.shape}")
-    print(f"  PASS")
+    print("  PASS")
     return True
 
 

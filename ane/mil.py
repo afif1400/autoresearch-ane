@@ -163,7 +163,7 @@ def conv_chain_kernel(channels: int, spatial: int, depth: int) -> str:
     lines.append(
         f'        tensor<fp32, [1, {channels}, 1, {spatial}]> out = cast(dtype = to_fp32, x = {prev})'
         f'[name = string("cast_out")];\n')
-    lines.append(f'    }} -> (out);\n')
+    lines.append('    } -> (out);\n')
     lines.append('}\n')
     return ''.join(lines)
 

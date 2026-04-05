@@ -3,10 +3,8 @@ Infrastructure for autoresearch-ane. Read-only — do not modify.
 Handles: bridge compilation, ANE verification, benchmark evaluation.
 """
 
-import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import numpy as np
